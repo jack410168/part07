@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-HK"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>車位記錄</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111;color:#eee;font:24px system-ui,sans-serif;height:100vh;height:100dvh;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+#st{padding:12px;background:#222;font-size:27px;font-weight:bold;color:#ffd400}
+#bar{display:flex;gap:6px;padding:6px;background:#1a1a1a}
+#bar button{flex:1}
+#map{flex:1;background:#333;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px}
+button{background:#333;color:#eee;border:1px solid #555;border-radius:8px;padding:12px;font-size:24px}
+button.on{background:#ffd400;color:#000}
+.big{width:100%;margin:5px 0;padding:14px;font-size:27px;text-align:left}
+.e{background:#7a1f1f}.ok{background:#1f6b3a}
+.in{width:100%;margin:5px 0;padding:12px;font-size:27px;background:#222;color:#fff;border:1px solid #555;border-radius:8px}
+.sm{color:#aaa;margin:6px 0}
+.ov{position:fixed;inset:0;background:#111;z-index:9;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+.oh{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#222;font-size:27px}
+.ob{flex:1;overflow:auto;padding:8px 10px}
+.of{display:flex;gap:6px;padding:6px 10px calc(6px + env(safe-area-inset-bottom));background:#222}
+.of{flex-wrap:wrap}.of button{flex:1 1 30%}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.cell{white-space:pre;padding:10px 2px;font-size:21px}
+.row{display:grid;grid-template-columns:1fr 1.3fr 1.3fr 1.6fr;gap:4px;padding:8px 2px;border-bottom:1px solid #333;font-size:21px;word-break:break-all}
+.row5{display:grid;grid-template-columns:.8fr 1.5fr .8fr 1fr 1.9fr;gap:4px;padding:8px 2px;border-bottom:1px solid #333;font-size:17px;word-break:break-all}
+.hd{color:#ffd400;font-weight:bold}
+.toast{position:fixed;left:10px;right:10px;top:calc(60px + env(safe-area-inset-top));background:#1f6b3a;color:#fff;padding:12px;border-radius:8px;z-index:99;font-size:27px;text-align:center;pointer-events:none}
+.oh b{font-size:36px;color:#ffd400}
+.last{font-size:48px;font-weight:bold;color:#fff;line-height:1.2}
+.sort{display:flex;gap:6px;margin-bottom:6px}.sort button{flex:1}
+</style></head><body>
+<div id="st">定位中…</div>
+<div id="bar"><button id="b1">車位總覽</button><button id="b2">輸入坐標</button><button id="b3">資料庫</button><button id="b4">⚙</button></div>
+<div id="map"></div>
+<script>
+const $=s=>document.querySelector(s),K='pk1';
+const E=(t,p={},...k)=>{const e=document.createElement(t);Object.assign(e,p);k.forEach(x=>e.append(x));return e};
+const B=(t,f,c='')=>E('button',{textContent:t,onclick:f,className:c});
+let S=JSON.parse(localStorage.getItem(K)||'null')||{};
+function norm(){S.slots=S.slots||{};S.db=S.db||[];S.mode=S.mode||'seq';for(let i=1;i<=20;i++)S.slots[i]=S.slots[i]||{p:'Empty',h:[],c:null}}
+norm();
+const save=()=>localStorage.setItem(K,JSON.stringify(S));
+let pos=null,cur=1,sub=null,map=null,mk={},me=null,lastAuto=0,rec=null,vt=0,st6=0,fitted=false;
+const dist=(a,b)=>{const R=6371000,r=Math.PI/180,x=(b.lng-a.lng)*r*Math.cos((a.lat+b.lat)/2*r),y=(b.lat-a.lat)*r;return Math.hypot(x,y)*R};
+function nearest(){if(!pos)return null;let m=null;for(let n=1;n<=20;n++){const c=S.slots[n].c;if(!c)continue;const d=dist(pos,c);if(!m||d<m.d)m={n,d}}return m}
+function ov(title,cl='返回'){const o=E('div',{className:'ov'}),h=E('div',{className:'oh'},E('b',{textContent:title}),B(cl,()=>{stopVoice();o.remove()})),b=E('div',{className:'ob'}),f=E('div',{className:'of'});o.append(h,b,f);document.body.append(o);return{o,b,f}}
+const closeAll=()=>{stopVoice();document.querySelectorAll('.ov').forEach(x=>x.remove())};
+function cp(t){const ok=()=>alert('已複製到剪貼簿');if(navigator.clipboard)navigator.clipboard.writeText(t).then(ok,()=>fb());else fb();function fb(){const a=E('textarea',{value:t});document.body.append(a);a.select();document.execCommand('copy');a.remove();ok()}}
+function upsert(p,u,o,t){p=p.toUpperCase().replace(/\s/g,'');const x=S.db.find(d=>d.p===p);if(x)Object.assign(x,{u:u||x.u,o:o||x.o,t:t||x.t,ts:Date.now()});else S.db.push({p,u:u||'',o:o||'',t:t||'',ts:Date.now()});save()}
+
+/* ---------- 地圖 / 定位 ---------- */
+function drawMap(){if(!map)return;const pts=[];
+for(let n=1;n<=20;n++){const c=S.slots[n].c;if(!c){if(mk[n]){mk[n].setMap(null);delete mk[n]}continue}pts.push(c);
+if(!mk[n])mk[n]=new google.maps.Marker({map,label:{text:''+n,color:'#fff',fontSize:'11px'},icon:{path:google.maps.SymbolPath.CIRCLE,scale:12,fillColor:'#000',fillOpacity:1,strokeColor:'#fff',strokeWeight:1}});
+mk[n].setPosition(c)}
+if(pos){if(!me)me=new google.maps.Marker({map,zIndex:99,icon:{path:google.maps.SymbolPath.CIRCLE,scale:9,fillColor:'#ffd400',fillOpacity:1,strokeColor:'#000',strokeWeight:2}});me.setPosition(pos)}
+if(!fitted&&(pts.length||pos)){const b=new google.maps.LatLngBounds();pts.forEach(c=>b.extend(c));if(pos)b.extend(pos);map.fitBounds(b);fitted=true;google.maps.event.addListenerOnce(map,'idle',()=>{if(map.getZoom()>20)map.setZoom(20)})}}
+window.initMap=()=>{$('#map').innerHTML='';$('#map').style.padding=0;map=new google.maps.Map($('#map'),{center:pos||{lat:22.3,lng:114.17},zoom:19,disableDefaultUI:true,zoomControl:true});drawMap()};
+function loadMaps(){const k=localStorage.getItem('pkkey');if(!k){$('#map').textContent='請按 ⚙ 輸入 Google Maps API Key 以顯示地圖（未有地圖亦可使用其他功能）';return}
+const s=E('script',{src:'https://maps.googleapis.com/maps/api/js?key='+encodeURIComponent(k)+'&callback=initMap',async:true,onerror:()=>$('#map').textContent='地圖載入失敗，請檢查 API Key'});document.head.append(s)}
+function refresh(){const m=nearest(),s=$('#st');
+if(!m){s.textContent=Object.values(S.slots).some(x=>x.c)?'定位中…':'未有車位坐標，請按「輸入坐標」';s.onclick=null}
+else{s.textContent=`最近：車位${m.n}（${Math.round(m.d)}米）　上次：${S.slots[m.n].p}`;s.onclick=()=>openSlot(m.n);
+if(m.d<=10){if(lastAuto!==m.n&&!document.querySelector('.ov')){lastAuto=m.n;openSlot(m.n)}}else lastAuto=0}
+drawMap()}
+if(navigator.geolocation)navigator.geolocation.watchPosition(p=>{pos={lat:p.coords.latitude,lng:p.coords.longitude};refresh()},()=>{$('#st').textContent='無法定位，請允許位置權限'},{enableHighAccuracy:true,maximumAge:1000});
+
+/* ---------- 車位選擇 ---------- */
+function openSlot(n){closeAll();cur=n;tOpen=Date.now();const s=S.slots[n],o=ov('車位 '+n,'關閉'),b=o.b;
+b.append(E('div',{className:'sm'},'上次車位：',E('span',{className:'last',textContent:s.p})),B('Empty',()=>assign('Empty'),'big e'),E('div',{className:'sm',textContent:'之前出現過：'}));
+const hs=s.h.filter(x=>x!==s.p&&x!=='Empty').slice(0,5);
+if(!hs.length)b.append(E('div',{className:'sm',textContent:'（無）'}));
+hs.forEach(p=>b.append(B(p,()=>assign(p),'big')));
+b.append(B('🔢 數字搜尋（錄音）',showNum,'big'),B('🏠 屋號搜尋',showUnit,'big'),B('➕ 新增車號',()=>showNew(''),'big'));
+sub=E('div');b.append(sub);
+const ms=['seq','rev'],mb=ms.map(m=>B(m==='seq'?'順序':'反序',()=>{S.mode=m;save();openSlot(m==='rev'?(cur+18)%20+1:cur%20+1)}));
+mb.forEach((x,i)=>x.classList.toggle('on',ms[i]===S.mode));sub.before(E('div',{className:'sort'},...mb))}
+let tOpen=0;
+function assign(p){if(Date.now()-tOpen<400)return;const s=S.slots[cur];if(s.p!==p&&s.p!=='Empty')s.h=[s.p,...s.h.filter(x=>x!==s.p)].slice(0,5);s.p=p;save();
+const n=S.mode==='rev'?(cur+18)%20+1:cur%20+1,old=cur;openSlot(n);refresh();toast(`✓ 車位${old} → ${p}　　現在：車位${n}`)}
+function toast(t){document.querySelectorAll('.toast').forEach(x=>x.remove());const d=E('div',{className:'toast',textContent:t});document.body.append(d);setTimeout(()=>d.remove(),2500)}
+function list(r,q,pl){r.innerHTML='';q=(q||'').trim().toLowerCase();if(!q)return;
+const a=S.db.filter(x=>pl?x.p.toLowerCase().includes(q):x.u.toLowerCase().includes(q)).sort((x,y)=>x.p.localeCompare(y.p));
+if(!a.length)r.append(E('div',{className:'sm',textContent:'找不到'}));
+a.forEach(x=>r.append(B(`${x.p}　${x.u}${x.o?'　'+x.o:''}`,()=>assign(x.p),'big')))}
+const toD=s=>[...s].map(c=>{const i='零一二三四五六七八九'.indexOf(c);if(c==='〇'||c==='洞')return'0';if(c==='兩'||c==='两')return'2';if(c==='幺')return'1';if(c==='拐')return'7';if(c==='勾')return'9';if(i>=0)return i;return/\d/.test(c)?c:''}).join('');
+function stopVoice(){clearTimeout(vt);clearTimeout(st6);if(rec){rec.onresult=rec.onend=null;try{rec.stop()}catch(e){}rec=null}}
+function voice(i,st,r){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R){st.textContent='此瀏覽器不支援語音，請直接輸入';i.focus();return}
+stopVoice();rec=new R();rec.lang='zh-HK';rec.continuous=true;rec.interimResults=true;
+const fin=()=>{stopVoice();st.textContent='';list(r,i.value,1);i.focus()};
+rec.onresult=e=>{let s='';for(const x of e.results)s+=x[0].transcript;const d=toD(s);i.value=d;clearTimeout(vt);list(r,d,1);
+if(d.length>=4){stopVoice();st.textContent=''}else if(d.length===3)vt=setTimeout(fin,1000)};
+rec.onend=()=>{if(rec)fin()};
+try{rec.start();st.textContent='🎤 錄音中（6秒）…';st6=setTimeout(fin,6000)}catch(e){st.textContent='無法錄音';i.focus()}}
+function showNum(){sub.innerHTML='';const i=E('input',{className:'in',inputMode:'numeric',placeholder:'車牌數字'}),r=E('div'),st=E('div',{className:'sm'});
+i.oninput=()=>{stopVoice();st.textContent='';list(r,i.value.replace(/\D/g,''),1)};
+sub.append(st,i,r,B('➕ 新增',()=>showNew(i.value.replace(/\D/g,'')),'big'));voice(i,st,r);i.focus();sub.scrollIntoView()}
+function showUnit(){sub.innerHTML='';stopVoice();const i=E('input',{className:'in',inputMode:'numeric',placeholder:'屋號'}),r=E('div');
+i.oninput=()=>list(r,i.value,0);sub.append(i,r);sub.scrollIntoView();i.focus()}
+function showNew(pre){stopVoice();sub.innerHTML='';
+const p=E('input',{className:'in',placeholder:'車號',value:pre,autocapitalize:'characters'}),u=E('input',{className:'in',placeholder:'屋號'}),ow=E('input',{className:'in',placeholder:'車主（可留空）'}),t=E('input',{className:'in',placeholder:'電話（可留空）',inputMode:'tel'});
+sub.append(p,u,ow,t,B('確定',()=>{const v=p.value.trim();if(!v)return p.focus();upsert(v,u.value.trim(),ow.value.trim(),t.value.trim());assign(v.toUpperCase().replace(/\s/g,''))},'big ok'));
+setTimeout(()=>{sub.scrollIntoView();p.focus();p.setSelectionRange(0,0)},60)}
+
+/* ---------- 主按鈕 ---------- */
+$('#b1').onclick=()=>{const o=ov('車位總覽'),g=E('div',{className:'grid'});for(let n=1;n<=20;n++){const s=S.slots[n];g.append(B(n+'\n'+s.p,()=>openSlot(n),'cell'+(s.p==='Empty'?' e':'')))}o.b.append(g)};
+$('#b2').onclick=()=>{const o=ov('輸入坐標'),m=nearest(),sel=E('select',{className:'in'}),t=E('input',{className:'in',placeholder:'緯度,經度'}),msg=E('div',{className:'sm'});
+for(let i=1;i<=20;i++)sel.append(E('option',{value:i,textContent:'車位'+i+(S.slots[i].c?' ✓':'')}));sel.value=m?m.n:cur;
+const fill=()=>{const c=S.slots[sel.value].c;t.value=c?c.lat+','+c.lng:''};sel.onchange=fill;fill();
+o.b.append(sel,t,B('📍 現坐標',()=>{if(!pos)return msg.textContent='未有定位';t.value=pos.lat.toFixed(6)+','+pos.lng.toFixed(6)},'big'),
+B('儲存並選下一個',()=>{const v=t.value.split(/[,\s]+/).map(Number);if(v.length<2||v.some(isNaN))return msg.textContent='格式錯誤';const i=+sel.value;S.slots[i].c={lat:v[0],lng:v[1]};save();sel.options[i-1].text='車位'+i+' ✓';sel.value=i%20+1;fill();msg.textContent='已儲存車位'+i;refresh()},'big ok'),
+B('清除此車位坐標',()=>{S.slots[sel.value].c=null;save();t.value='';refresh()},'big'),msg)};
+$('#b4').onclick=()=>{const k=prompt('Google Maps JavaScript API Key',localStorage.getItem('pkkey')||'');if(k!==null){localStorage.setItem('pkkey',k.trim());location.reload()}};
+$('#b3').onclick=showDB;
+
+/* ---------- 資料庫 ---------- */
+function showDB(){const o=ov('資料庫'),q1=E('input',{className:'in',placeholder:'🔍 搜車（輸入部分車號）'}),q2=E('input',{className:'in',placeholder:'🏠 屋號搜',inputMode:'numeric'}),L=E('div');let sort='new';
+const rows=()=>{const a=S.db.filter(x=>x.p.includes(q1.value.trim().toUpperCase())&&x.u.toLowerCase().includes(q2.value.trim().toLowerCase()));
+if(sort==='new')a.sort((x,y)=>y.ts-x.ts);else if(sort==='p')a.sort((x,y)=>x.p.localeCompare(y.p));else a.sort((x,y)=>x.u.localeCompare(y.u,undefined,{numeric:true}));return a};
+const draw=()=>{L.innerHTML='';rows().forEach(x=>L.append(E('div',{className:'row',onclick:()=>{const u=prompt('屋號',x.u);if(u===null)return;x.u=u;x.o=prompt('車主',x.o)||'';x.t=prompt('電話',x.t)||'';save();draw()}},E('span',{textContent:x.u}),E('span',{textContent:x.p}),E('span',{textContent:x.o}),E('span',{textContent:x.t}))))};
+q1.oninput=q2.oninput=draw;
+const sb=(t,s)=>B(t,()=>{sort=s;draw()});
+o.b.append(E('div',{className:'sort'},sb('最新','new'),sb('車號排序','p'),sb('屋號排序','u')),q1,q2,E('div',{className:'row hd'},E('span',{textContent:'屋號'}),E('span',{textContent:'車號'}),E('span',{textContent:'車主'}),E('span',{textContent:'電話'})),L);
+o.f.append(B('匯出',()=>cp(rows().map(x=>[x.u,x.p,x.o,x.t].join('\t')).join('\n'))),B('備份',()=>cp(JSON.stringify(S))),B('匯入',imp),B('現時車位',showNow),B('車位紀錄',()=>cp('車位\t最新\t第2\t第3\t第4\t第5\n'+Array.from({length:20},(_,i)=>{const t=S.slots[i+1],a=[t.p,...t.h.filter(x=>x!==t.p)].slice(0,5);while(a.length<5)a.push('');return[i+1,...a].join('\t')}).join('\n'))));draw()}
+function showNow(){const o=ov('現時車位'),rows=[];for(let n=1;n<=20;n++){const p=S.slots[n].p,d=S.db.find(x=>x.p===p)||{};rows.push([n,p,d.u||'',d.o||'',d.t||''])}
+o.b.append(E('div',{className:'row5 hd'},...['車位','車號','屋號','車主','電話'].map(t=>E('span',{textContent:t}))),...rows.map(r=>E('div',{className:'row5'},...r.map(v=>E('span',{textContent:v})))));
+o.f.append(B('匯出',()=>cp('車位\t車號\t屋號\t車主\t電話\n'+rows.map(r=>r.join('\t')).join('\n'))))}
+function imp(){const o=ov('匯入'),t=E('textarea',{className:'in',rows:12,placeholder:'貼上備份內容，或每行：屋號[Tab]車號[Tab]車主[Tab]電話'});
+o.b.append(t,B('確定匯入',()=>{const v=t.value.trim();if(!v)return;let j=null;try{j=JSON.parse(v)}catch(e){}
+if(j&&j.slots&&j.db){S=j;norm()}else v.split('\n').forEach(l=>{const c=l.split(/\t|,/).map(s=>s.trim());if(c[1])upsert(c[1],c[0],c[2]||'',c[3]||'')});
+save();closeAll();refresh();alert('已匯入')},'big ok'))}
+const SEED=`46|施生|90370326|WF8093,SRS,BG162,EC660,UB1008,UG8745,BM283\n30|||JK9839,WM3839,SH7419,PH8908,VR6106\n52|||XC7111,YV5674,VF8333,BG136,ED735,SH2816,YH4475,SW5430,SU9219\n1|嚴太 Mrs.niem|90993575|BW773,BZ809,XF9940\n2|Mr.chan|90971694|LC2,AT833,FT850,RS6399,FE6993,UL8653\n3|Mr. wu|96230088|EK211,ZF1244,GJ1878,WS2089,MU2187,BL2810,WG6212,SE7443,MV8639,LE155,XZ2238\n4|Mr.ho|28107810|RW861,EH983,DB1283,WD4173,SK6299,HU7545\n5|Mr.kam|28650280|CR488,YC1022,PA2919,NT8002,HU8518,HH9283,JE9837\n6|ming|93669777|DP183,GP1213,CS8606,DC8886,FU1613\n7|Mr.lee|28707148|PJ341,RR3922,PX5570,YE6475,NY8069,UR8737\n8|||TZ2728,SL6777\n9|Mr.chan|92777077|MC143,GX190,AV2040,MC2171,NU2770,RJ3183,WN8179,UU9633,AC8030\n10|||NE3766,NJ5046,TN5528\n11|||DF112,CR213,RX1643,YE3687,SE9151\n12|Mr.wong|94923018|GB2212,GJ6222,DW7707,SU8306\n13|Mr.Ha|95603333|HA1012,WP1052,UU6818\n14|||WB1949,JL2232,EZ8393\n15|||EE6,EE7,VT1314,VP3044,YL5134,UA6435\n16|||JS360,KV1212,YL2329\n17|||JC77,JC111,WD367,JC777,AX813,BD1228,KL1980,DD2829,MU3811,VE4310,TK5066,XB6500,NR8022,TP8165,GK9383\n18|mrs. ng|64907065|YR6680,NY6913,YJ8930,ML9728\n19|Mr.chiu|28907142|XH139,JY1398,AC1399,JZ3383,KE9983\n20|潘生|25681680|HW123,ME128,ET288,GZ936,JX1318,SF1322,YY6308,TK9683\n21|Mrs. Chu|98894455|MS603,LL729,TT763,DD882,WE1078,AL1107,MR1121,ZA1838,MY1968,WU2766,TL5970,AH601,VT5649\n22|Mr.tsang|28129368|AC1123,MT1816,MK1907,SB4468,YP9052\n25|Mr.yip|25927718|PH82,AC331,UP2925,MM5969,AB7878,XT6648\n26|萬生~|98363606|JW166,JM518,JH666,MH7879\n28|||CB998,NY6813\n29|vaswane|98557767|VK150,KV887,CA3222\n31|Mr. Leung|25929372|BB92,LL138,RR281,LL316,AD8799\n32|麥小姐|61502030|AS127,YM2127,AB2211,ML2382,ZJ3244,KE3382,KY6884,YF8029,BC8969,ZA9336\n33|||SJ9818\n34|miss ng|28735333|FC398,FN1128,XA1506,XS3547,WJ5255,RM6228,XF9967\n35|Mr.yip|98676276|WE2697,WJ3661,NP7293,VJ2796\n36|Miss Ng|28735333|YJ478,UP3340,XS5756,JS7888,NP8198,XD8521,VU9342,MDM TECH\n37|mr.lau|29778009|TT2295,CA2722,VM5651,UH5788,TG6359,WE7469,TU8802,VB9551,WL9290\n38|良哥|60929260|DK1298,EL1777,XD3105,ZD5659,UW5901,PL8009,RY8230,YV2946,RID3 M3\n39|mr fu|23701998|DN91,DB238,FU307,RS3878\n40|Mr.mo|90811546|SV2218,XA6119,TJ6340,MONK\n41|||FN250,KR326,DH730,GP1812\n42|Thompson|28736377|LD205,YG1440,RC2272,PV2777,VY3255,KG3268,TD4532,DW8388,VR8506,DB8563,DG8813,CR8888\n43|||GC3805,EF6337,TF6686,LB6607\n44|||HN733,NK2820\n45|||MY33,GC2622,YW3980,VH4489,BK6000,RS8587\n47|Mr.lam|94952618|EH8765,JW9006,VS6302\n48|mr.lam|25524748|JL6780\n49|||MAC168,UH621,XC4793,YM5071,VX5753\n50|||GK8939\n51|||EK889,PW1044\n53|||EW132\n54|||VH1824,KT2271,YL9895\n55|||MS530,PG5248,SK7287\n56|||EP286,EM1127,VD1601,LW4833,GF5188,UP8623\n57|||AC411,HU2290,ME5823,AK9008\n58|||EX106,WC3672,TS4887,VD9416\n麗華|||WU1115\nGOV|||XF2436,VY3652,XB4739,VY5623,XR6422\nPOLICE|||WB5463\n60|||SK6299`;
+(function(){if(localStorage.getItem('pkseed1'))return;const m=new Map();
+SEED.split('\n').forEach(l=>{const[u,o,t,ps]=l.split('|');ps.split(',').forEach(p=>{p=p.trim().toUpperCase();const x=m.get(p)||{p,u:'',o:'',t:''};if(u&&x.u&&u!==x.u){x.o='';x.t=''}x.u=u||x.u;x.o=o||x.o;x.t=t||x.t;m.set(p,x)})});
+let i=0;const n=m.size,now=Date.now();m.forEach(x=>{i++;if(!S.db.some(d=>d.p===x.p))S.db.push({...x,ts:now-(n-i)})});save();localStorage.setItem('pkseed1','1')})();
+loadMaps();refresh();
+</script></body></html>
